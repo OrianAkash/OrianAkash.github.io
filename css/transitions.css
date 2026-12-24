@@ -1,0 +1,363 @@
+/* ------------------------------------------------------------
+   Motion layer. Each effect has one job on this page.
+
+   Based on the free snippets at https://transitions.dev
+   (license: free to use and modify in your own site):
+     3D tilt            the covers in Work, because they are what you pick
+     Number pop-in      the project count, the planner's plan cost, the live version
+     Icon swap          theme, sound, play and pause, copy
+     Success check      "Email copied"
+     Shimmer text       things that are still going on
+     Menu morph         Contact grows into its menu
+
+   Written for this page:
+     Card stack         the Salad Launcher screenshots
+     Organic shimmer    while a video or a live demo loads
+     Scroll reveal      diagrams, the release history and the bars, in reading order
+   ------------------------------------------------------------ */
+
+:root {
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --tilt-perspective: 900px;
+  --tilt-return: 900ms;
+  --tilt-follow: 300ms;
+  --tilt-glare-opacity: 0.5;
+
+  --digit-dur: 600ms;
+  --digit-exit-dur: 155ms;
+  --digit-enter-delay: 50ms;
+  --digit-stagger: 40ms;
+  --digit-distance: 0.52em;
+  --digit-exit-distance: 0.52em;
+  --digit-blur: max(0.067em, 0.171em - 2.1px);
+  --digit-lift: 0.125em;
+  --digit-start-scale: 0.7;
+  --digit-peak: 1.03;
+
+  --icon-swap-dur: 250ms;
+  --icon-swap-blur: 2px;
+  --icon-swap-start-scale: 0.25;
+
+  --check-dur: 500ms;
+  --check-rotate-from: 80deg;
+  --check-y-amount: 14px;
+  --check-blur-from: 6px;
+
+  --shimmer-dur: 2400ms;
+  --shimmer-base: var(--muted);
+  --shimmer-highlight: var(--ink);
+
+  --morph-open-dur: 380ms;
+  --morph-close-dur: 260ms;
+  --morph-ease: cubic-bezier(0.34, 1.18, 0.64, 1);
+  --morph-fade-dur: 200ms;
+
+  /* a spring for the card stack, sampled from a damped oscillation */
+  --stack-dur: 620ms;
+  --stack-spring: linear(0, 0.013, 0.051, 0.11, 0.188, 0.28, 0.38, 0.484, 0.585, 0.681, 0.768, 0.844, 0.907, 0.958, 0.997, 1.025, 1.043, 1.053, 1.057, 1.055, 1.05, 1.043, 1.035, 1.026, 1.018, 1.011, 1.005, 1.001, 0.998, 0.996, 0.996, 0.997, 1);
+}
+
+/* ---------- 3D tilt ----------
+   The pointer is tracked on the flat .t-tilt wrapper, so the turning card
+   can't slip out from under it. Mouse only: a finger should scroll the page. */
+.t-tilt { display: block; }
+.t-tilt-card {
+  position: relative;
+  display: block;
+  border-radius: 8px;
+  overflow: hidden;
+  transform:
+    perspective(var(--tilt-perspective))
+    rotateX(var(--tilt-rx, 0deg))
+    rotateY(var(--tilt-ry, 0deg));
+  transform-style: preserve-3d;
+  transition: transform var(--tilt-return) var(--ease-smooth-out);
+}
+.t-tilt-card.is-tilting { transition-duration: var(--tilt-follow); will-change: transform; }
+.t-tilt-glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+  background:
+    radial-gradient(circle 110px at var(--tilt-gx, 50%) var(--tilt-gy, 50%), rgba(255, 255, 255, 0.46), rgba(255, 255, 255, 0.06) 55%, transparent 84%),
+    radial-gradient(circle 300px at var(--tilt-gx, 50%) var(--tilt-gy, 50%), rgba(255, 255, 255, 0.2), transparent 80%);
+  transition: opacity 300ms var(--ease-smooth-out);
+}
+.t-tilt.is-hover .t-tilt-glare { opacity: var(--tilt-glare-opacity); }
+
+/* ---------- number pop-in ---------- */
+.t-digit-group { display: inline-flex; align-items: baseline; font-variant-numeric: tabular-nums; }
+.t-digit-slot { position: relative; display: inline-block; }
+.t-digit-old { position: absolute; inset: 0; text-align: center; pointer-events: none; }
+.t-digit { display: inline-block; }
+.t-digit-slot.is-leaving { width: 0; }
+.t-digit-slot.is-leaving .t-digit-old { inset: 0 calc(var(--from-right) * 1ch) auto auto; }
+.t-digit-group.is-animating .t-digit {
+  animation: t-digit-in var(--digit-dur) linear both;
+  animation-delay: calc(var(--digit-stagger) * var(--digit-i, 0) + var(--digit-enter-delay));
+}
+.t-digit-group.is-animating .t-digit-old {
+  animation: t-digit-out var(--digit-exit-dur) linear both;
+  animation-delay: calc(var(--digit-stagger) * var(--digit-i, 0));
+}
+.t-digit-group.is-animating [data-stagger="1"] { --digit-i: 1; }
+.t-digit-group.is-animating [data-stagger="2"] { --digit-i: 2; }
+.t-digit-group.is-animating .t-digit[data-same] { animation: none; }
+@keyframes t-digit-in {
+  0% { transform: translateY(var(--digit-distance)) scale(var(--digit-start-scale)); opacity: 0; filter: blur(var(--digit-blur)); }
+  10% { transform: translateY(calc(var(--digit-distance) * 0.755 + var(--digit-lift) * 0.648)) scale(var(--digit-start-scale)); opacity: 0.245; filter: blur(var(--digit-blur)); }
+  20% { transform: translateY(calc(var(--digit-distance) * 0.206 + var(--digit-lift) * 0.792)) scale(calc(1 + (var(--digit-start-scale) - 1) * 0.792)); opacity: 0.794; filter: blur(calc(var(--digit-blur) * 0.9)); }
+  30% { transform: translateY(calc(var(--digit-lift) * 0.033)) scale(calc(1 + (var(--digit-start-scale) - 1) * 0.033)); opacity: 1; filter: blur(calc(var(--digit-blur) * 0.6)); }
+  40% { transform: translateY(calc(var(--digit-lift) * -0.272)) scale(var(--digit-peak)); opacity: 1; filter: blur(calc(var(--digit-blur) * 0.3)); }
+  50% { transform: translateY(calc(var(--digit-lift) * -0.146)) scale(calc(1 + (var(--digit-peak) - 1) * 0.535)); filter: blur(0); }
+  65% { transform: translateY(calc(var(--digit-lift) * 0.05)) scale(calc(1 - (var(--digit-peak) - 1) * 0.185)); }
+  80% { transform: translateY(calc(var(--digit-lift) * 0.016)) scale(1); }
+  100% { transform: none; opacity: 1; filter: blur(0); }
+}
+@keyframes t-digit-out {
+  0% { transform: none; opacity: 1; filter: blur(0); }
+  40% { transform: translateY(calc(var(--digit-exit-distance) * -0.252)) scale(calc(1 + (var(--digit-start-scale) - 1) * 0.252)); opacity: 1; filter: blur(calc(var(--digit-blur) * 0.252)); }
+  60% { transform: translateY(calc(var(--digit-exit-distance) * -0.748)) scale(calc(1 + (var(--digit-start-scale) - 1) * 0.748)); opacity: 0.42; }
+  100% { transform: translateY(calc(var(--digit-exit-distance) * -1)) scale(var(--digit-start-scale)); opacity: 0; filter: blur(var(--digit-blur)); }
+}
+
+/* ---------- icon swap ---------- */
+.t-icon-swap { position: relative; display: inline-grid; flex: none; }
+.t-icon-swap .t-icon {
+  grid-area: 1 / 1;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    opacity var(--icon-swap-dur) ease-in-out,
+    filter var(--icon-swap-dur) ease-in-out,
+    transform var(--icon-swap-dur) ease-in-out;
+}
+.t-icon-swap .solid { fill: currentColor; stroke: none; }
+.t-icon-swap[data-state="a"] .t-icon[data-icon="b"],
+.t-icon-swap[data-state="b"] .t-icon[data-icon="a"] {
+  opacity: 0;
+  filter: blur(var(--icon-swap-blur));
+  transform: scale(var(--icon-swap-start-scale));
+}
+
+/* ---------- success check ---------- */
+.t-success-check { display: inline-block; opacity: 0; }
+.t-success-check svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.t-success-check path { stroke-dasharray: 20; stroke-dashoffset: 20; }
+.t-success-check[data-state="in"] {
+  animation:
+    t-check-fade var(--check-dur) var(--ease-smooth-out) forwards,
+    t-check-rotate var(--check-dur) var(--ease-smooth-out) forwards,
+    t-check-blur var(--check-dur) var(--ease-smooth-out) forwards,
+    t-check-bob var(--check-dur) cubic-bezier(0.34, 1.35, 0.64, 1) forwards;
+}
+.t-success-check[data-state="in"] path { animation: t-check-draw var(--check-dur) var(--ease-smooth-out) 80ms forwards; }
+@keyframes t-check-fade { to { opacity: 1; } }
+@keyframes t-check-rotate { from { transform: rotate(var(--check-rotate-from)); } to { transform: none; } }
+@keyframes t-check-blur { from { filter: blur(var(--check-blur-from)); } to { filter: blur(0); } }
+@keyframes t-check-bob { from { translate: 0 var(--check-y-amount); } to { translate: 0 0; } }
+@keyframes t-check-draw { to { stroke-dashoffset: 0; } }
+
+/* ---------- shimmer text ---------- */
+.t-shimmer { position: relative; display: inline-block; color: var(--shimmer-base); }
+.t-shimmer::before {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(90deg, transparent 40%, var(--shimmer-highlight) 50%, transparent 60%);
+  background-size: 400% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: t-shimmer var(--shimmer-dur) linear infinite;
+}
+@keyframes t-shimmer { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+
+/* ---------- menu morph ----------
+   One surface, two sizes: the button is the closed state of the menu. */
+.menu-anchor { position: relative; width: var(--mw, 5.6rem); height: 2.4rem; }
+.t-morph {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--ink);
+  color: var(--paper);
+  transition:
+    width var(--morph-close-dur) var(--ease-smooth-out),
+    height var(--morph-close-dur) var(--ease-smooth-out),
+    border-radius var(--morph-close-dur) var(--ease-smooth-out),
+    background-color 0.2s;
+}
+.t-morph[data-open="true"] {
+  width: var(--open-w, 280px);
+  height: var(--open-h, 260px);
+  border-radius: 14px;
+  transition:
+    width var(--morph-open-dur) var(--morph-ease),
+    height var(--morph-open-dur) var(--morph-ease),
+    border-radius var(--morph-open-dur) var(--morph-ease),
+    background-color 0.2s;
+}
+.t-morph-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--mw, 5.6rem);
+  height: 2.4rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--step--1);
+  font-weight: 700;
+  cursor: pointer;
+}
+.t-morph-label, .t-morph-close {
+  grid-area: 1 / 1;
+  transition: opacity var(--morph-fade-dur) var(--ease-smooth-out), transform var(--morph-open-dur) var(--ease-smooth-out), filter var(--morph-fade-dur) var(--ease-smooth-out);
+}
+.t-morph-close {
+  justify-self: end;
+  width: 18px;
+  height: 18px;
+  margin-right: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  opacity: 0;
+  transform: rotate(-90deg) scale(0.6);
+  filter: blur(2px);
+}
+.t-morph[data-open="true"] .t-morph-label { opacity: 0; transform: translateX(-24px); filter: blur(2px); }
+.t-morph[data-open="true"] .t-morph-close { opacity: 1; transform: none; filter: none; }
+.t-morph-menu {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: var(--open-w, 280px);
+  padding: 2.4rem 8px 8px;
+  opacity: 0;
+  transform: translateX(24px) scale(0.97);
+  transform-origin: 100% 0;
+  filter: blur(2px);
+  transition: opacity var(--morph-fade-dur) var(--ease-smooth-out), transform var(--morph-open-dur) var(--ease-smooth-out), filter var(--morph-fade-dur) var(--ease-smooth-out);
+}
+.t-morph[data-open="true"] .t-morph-menu { opacity: 1; transform: none; filter: none; }
+
+/* ---------- card stack ----------
+   --p is each card's place in the stack, 0 at the front (set in effects.js). */
+.stack { position: relative; aspect-ratio: 1306 / 784; margin-right: 9%; }
+.stack .shot {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #111;
+  cursor: pointer;
+  z-index: calc(10 - var(--p, 0));
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 18px 40px -18px rgba(0, 0, 0, 0.55);
+  transform-origin: 0% 100%;
+  transform:
+    translate(calc(var(--p, 0) * 2.4%), calc(var(--p, 0) * -3%))
+    scale(calc(1 - var(--p, 0) * 0.018));
+  transition: transform var(--stack-dur) var(--stack-spring);
+}
+.stack .shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.stack .shot:not([data-front]) img { filter: brightness(0.72); transition: filter 0.25s; }
+.stack .shot:not([data-front]):hover img { filter: none; }
+html:not(.js) .stack .shot:first-child { z-index: 11; }
+@media (hover: hover) and (pointer: fine) {
+  .stack:hover .shot, .stack:focus-within .shot {
+    transform:
+      translate(calc(var(--p, 0) * 3.4%), calc(var(--p, 0) * -9.5%))
+      rotate(calc(var(--p, 0) * 1.6deg))
+      scale(calc(1 - var(--p, 0) * 0.018));
+  }
+}
+
+/* ---------- organic shimmer ----------
+   A slow, wavy band of light over a surface that is loading. Drawn small on a
+   canvas and scaled up, so it stays soft and costs almost nothing. */
+.t-organic {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+.t-organic.is-on { opacity: 1; }
+
+/* ---------- scroll reveal ----------
+   Only for things that have an order to them. Nothing is hidden without
+   JavaScript, or when the visitor prefers less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .js .reveal .dg-box, .js .reveal .dg-note {
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity 0.5s var(--ease-smooth-out), transform 0.6s var(--ease-smooth-out);
+    transition-delay: calc(var(--n) * 230ms);
+  }
+  .js .reveal .dg-line {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    transition: stroke-dashoffset 0.45s cubic-bezier(0.6, 0, 0.3, 1);
+    transition-delay: calc(var(--n) * 230ms);
+  }
+  .js .reveal.in .dg-box, .js .reveal.in .dg-note { opacity: 1; transform: none; }
+  .js .reveal.in .dg-line { stroke-dashoffset: 0; }
+
+  .js .bars .bar i { transform: scaleX(0); transition: transform 0.9s var(--ease-smooth-out); }
+  .js .bars li:nth-child(2) .bar i { transition-delay: 0.15s; }
+  .js .bars li:nth-child(3) .bar i { transition-delay: 0.3s; }
+  .js .bars.in .bar i { transform: none; }
+
+  .js .releases ol::before { transform: scaleX(0); transition: transform 1.3s cubic-bezier(0.5, 0, 0.2, 1); }
+  .js .releases.in ol::before { transform: none; }
+  .js .releases li { opacity: 0; transition: opacity 0.4s ease; transition-delay: calc(var(--n, 0) * 130ms + 100ms); }
+  .js .releases li::before { transform: scale(0.2); transition: transform 0.5s cubic-bezier(0.34, 1.5, 0.64, 1); transition-delay: inherit; }
+  .js .releases.in li { opacity: 1; }
+  .js .releases.in li::before { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-tilt-card, .t-icon-swap .t-icon, .t-morph, .t-morph *, .stack .shot, .t-organic { transition: none !important; }
+  .t-tilt-card { transform: none !important; }
+  .t-digit-group .t-digit { animation: none !important; }
+  .t-digit-group .t-digit-old { display: none; }
+  .t-success-check[data-state="in"], .t-success-check[data-state="in"] path { animation-duration: 0.01ms !important; }
+  .t-shimmer::before { animation: none !important; background: none; }
+}

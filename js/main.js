@@ -1,637 +1,157 @@
-// Portfolio interactions: hero signal line, project filter, click-to-load reels, copy email.
+// Page behaviour: header, project library, videos, the heat demo, copy buttons,
+// and the live release data for Salad Launcher.
 (() => {
   "use strict";
 
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const $ = (id) => document.getElementById(id);
+  const onWeb = location.protocol.startsWith("http");
 
-  /* ---------- sticky header state ---------- */
+  /* ---------- header ---------- */
   const header = document.querySelector(".site-header");
-  const onScroll = () => header.classList.toggle("is-scrolled", window.scrollY > window.innerHeight * 0.6);
-  window.addEventListener("scroll", onScroll, { passive: true });
+  const onScroll = () => header.classList.toggle("is-scrolled", scrollY > innerHeight * 0.6);
+  addEventListener("scroll", onScroll, { passive: true });
   onScroll();
 
-  /* ---------- engine viewport ----------
-     A tiny wireframe "editor viewport" rendered on a 2D canvas with a hand-rolled
-     perspective projection: meshes on a grid, an XYZ gizmo, click-to-select with
-     bounds, and steering agents that wander, avoid the meshes and flee the cursor.
-     Drag to orbit; O toggles auto-orbit, P pauses, T switches theme.
-     The HUD reports real numbers: frame rate, frame time, triangles, draw calls. */
-  const canvas = document.getElementById("scene");
-  if (canvas && canvas.getContext) {
-    const ctx = canvas.getContext("2d");
-    const $ = (id) => document.getElementById(id);
-    const hud = {
-      fps: $("hud-fps"), ms: $("hud-ms"), entities: $("hud-entities"),
-      tris: $("hud-tris"), draws: $("hud-draws"), selected: $("hud-selected"),
-      orbit: $("hud-orbit"), pause: $("hud-pause"), theme: $("hud-theme"),
-    };
+  /* ---------- library: filter ---------- */
+  const covers = [...document.querySelectorAll(".cover")];
+  const filters = [...document.querySelectorAll(".filter button")];
+  const count = $("work-count");
+  $("work-total").textContent = covers.length;
+  count.dataset.value = count.textContent = covers.length;
 
-    const FLOOR = -0.55;
-    const GRID = 2.2;              // grid half-size in world units
+  const applyFilter = (button) => {
+    const tag = button.dataset.filter;
+    const before = new Map(covers.filter((c) => c.offsetParent).map((c) => [c, c.getBoundingClientRect()]));
+    filters.forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
 
-    /* ---- colours from CSS ---- */
-    let C = {};
-    const readColours = () => {
-      const css = getComputedStyle(document.documentElement);
-      const v = (n, d) => css.getPropertyValue(n).trim() || d;
-      C = { ink: v("--ink", "#141414"), line: v("--line", "#ababa7"), muted: v("--muted", "#565653"), signal: v("--signal", "#2b44e0") };
-    };
-    readColours();
-
-    /* ---- meshes ---- */
-    const edgesFromFaces = (faces) => {
-      const seen = new Set(), out = [];
-      faces.forEach((f) => {
-        for (let i = 0; i < f.length; i++) {
-          const a = f[i], b = f[(i + 1) % f.length];
-          const k = a < b ? a + "_" + b : b + "_" + a;
-          if (!seen.has(k)) { seen.add(k); out.push([a, b]); }
-        }
-      });
-      return out;
-    };
-
-    const cube = (s) => {
-      const v = [];
-      for (let i = 0; i < 8; i++) v.push([(i & 1 ? s : -s), (i & 2 ? s : -s), (i & 4 ? s : -s)]);
-      const e = [];
-      for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) {
-        const d = i ^ j; if (d === 1 || d === 2 || d === 4) e.push([i, j]);
-      }
-      return { v, e, tris: 12 };
-    };
-
-    const icosphere = (r) => {
-      const t = (1 + Math.sqrt(5)) / 2;
-      let v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
-      let f = [[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]];
-      const norm = (p) => { const l = Math.hypot(p[0], p[1], p[2]); return [p[0] / l * r, p[1] / l * r, p[2] / l * r]; };
-      v = v.map(norm);
-      const cache = new Map();
-      const mid = (a, b) => {
-        const k = a < b ? a + "_" + b : b + "_" + a;
-        if (cache.has(k)) return cache.get(k);
-        const p = norm([(v[a][0] + v[b][0]) / 2, (v[a][1] + v[b][1]) / 2, (v[a][2] + v[b][2]) / 2]);
-        v.push(p); cache.set(k, v.length - 1); return v.length - 1;
-      };
-      const f2 = [];
-      f.forEach(([a, b, c]) => { const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a); f2.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]); });
-      return { v, e: edgesFromFaces(f2), tris: f2.length };
-    };
-
-    const torus = (R, r, nu, nv) => {
-      const v = [], e = [];
-      for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
-        const u = (i / nu) * Math.PI * 2, w = (j / nv) * Math.PI * 2;
-        v.push([(R + r * Math.cos(w)) * Math.cos(u), r * Math.sin(w), (R + r * Math.cos(w)) * Math.sin(u)]);
-        const id = i * nv + j;
-        e.push([id, ((i + 1) % nu) * nv + j], [id, i * nv + ((j + 1) % nv)]);
-      }
-      return { v, e, tris: nu * nv * 2 };
-    };
-
-    const objects = [
-      { name: "Cube", mesh: cube(0.3), pos: [-1.05, 0.05, 0.35], spin: 0.5, tilt: 0.25, rot: 0.4 },
-      { name: "Icosphere", mesh: icosphere(0.38), pos: [0.1, 0.2, -0.55], spin: 0.25, tilt: 0, rot: 0 },
-      { name: "Torus", mesh: torus(0.36, 0.12, 18, 8), pos: [1.05, 0.0, 0.45], spin: 0.7, tilt: 0.9, rot: 1.2 },
-    ];
-    const triCount = objects.reduce((n, o) => n + o.mesh.tris, 0);
-
-    /* ---- agents ---- */
-    const AGENTS = 7;
-    const agents = [];
-    for (let i = 0; i < AGENTS; i++) {
-      const a = (i / AGENTS) * Math.PI * 2;
-      agents.push({ x: Math.cos(a) * 1.5, z: Math.sin(a) * 1.5, h: a + Math.PI / 2, wander: 0, trail: [] });
-    }
-
-    /* ---- camera ---- */
-    let w = 0, h = 0, dpr = 1, f = 1, cx = 0, cyy = 0;
-    let yaw = -0.62, pitch = 0.5;
-    const DIST = 5.4;
-    let orbit = !reduceMotion, paused = false;
-    let simTime = 0, last = performance.now();
-    let pointer = null, hoverObj = null, selected = null;
-    let dragging = false, dragMoved = 0, dragX = 0, dragY = 0;
-    let visible = true, raf = 0;
-    let fpsAcc = 0, fpsFrames = 0, msAvg = 16.7, hudTimer = 0, drawCalls = 0;
-
-    const resize = () => {
-      const r = canvas.getBoundingClientRect();
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      w = r.width; h = r.height;
-      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      f = w > 600 ? Math.min(w * 0.6, h * 1.0) : w * 1.2;
-      cx = w > 900 ? w * 0.6 : w * 0.5;
-      cyy = h * (w > 900 ? 0.52 : 0.63);
-      if (!raf) render();
-    };
-
-    // world -> camera space -> screen
-    const project = (x, y, z) => {
-      const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-      const x1 = x * cy - z * sy, z1 = x * sy + z * cy;
-      const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
-      const s = f / (z2 + DIST);
-      return [cx + x1 * s, cyy - y2 * s, z2];
-    };
-
-    // screen -> point on the floor plane (inverse of project), or null
-    const screenToFloor = (sx, sy) => {
-      const cy = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-      // ray in camera space; camera sits at z = -DIST looking down +z
-      let o = [0, 0, -DIST], d = [(sx - cx) / f, (cyy - sy) / f, 1];
-      const unPitch = (p) => [p[0], p[1] * cp + p[2] * sp, -p[1] * sp + p[2] * cp];
-      const unYaw = (p) => [p[0] * cy + p[2] * syw, p[1], -p[0] * syw + p[2] * cy];
-      o = unYaw(unPitch(o)); d = unYaw(unPitch(d));
-      if (Math.abs(d[1]) < 1e-5) return null;
-      const t = (FLOOR - o[1]) / d[1];
-      if (t <= 0) return null;
-      const x = o[0] + d[0] * t, z = o[2] + d[2] * t;
-      return Math.abs(x) <= GRID && Math.abs(z) <= GRID ? [x, z] : null;
-    };
-
-    const objectWorldVerts = (o) => {
-      const cr = Math.cos(o.rot), sr = Math.sin(o.rot), ct = Math.cos(o.tilt), st = Math.sin(o.tilt);
-      const bob = Math.sin(simTime * 1.1 + o.pos[0] * 2) * 0.05;
-      return o.mesh.v.map(([x, y, z]) => {
-        const y1 = y * ct - z * st, z1 = y * st + z * ct;      // tilt (X)
-        const x2 = x * cr + z1 * sr, z2 = -x * sr + z1 * cr;  // spin (Y)
-        return [x2 + o.pos[0], y1 + o.pos[1] + bob, z2 + o.pos[2]];
-      });
-    };
-
-    function stroke() { ctx.stroke(); drawCalls++; }
-
-    function render() {
-      drawCalls = 0;
-      ctx.clearRect(0, 0, w, h);
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-
-      // grid: minor then major lines
-      for (const [step, alpha] of [[0.275, 0.45], [1.1, 1]]) {
-        ctx.strokeStyle = C.line; ctx.globalAlpha = alpha; ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let g = -GRID; g <= GRID + 1e-6; g += step) {
-          let a = project(g, FLOOR, -GRID), b = project(g, FLOOR, GRID);
-          ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
-          a = project(-GRID, FLOOR, g); b = project(GRID, FLOOR, g);
-          ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
-        }
-        stroke();
-      }
-      ctx.globalAlpha = 1;
-
-      // XYZ gizmo at the grid corner
-      const gx = -GRID, gz = GRID, o = project(gx, FLOOR, gz);
-      const axes = [["X", [gx + 0.45, FLOOR, gz], "#c8473f"], ["Y", [gx, FLOOR + 0.45, gz], "#3f9a57"], ["Z", [gx, FLOOR, gz - 0.45], C.signal]];
-      ctx.lineWidth = 2;
-      ctx.font = "700 11px Urbanist, system-ui, sans-serif";
-      axes.forEach(([label, p, col]) => {
-        const q = project(p[0], p[1], p[2]);
-        ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(q[0], q[1]); stroke();
-        ctx.fillStyle = col; ctx.fillText(label, q[0] + 4, q[1] - 4);
-      });
-
-      // agent trails, then agents
-      ctx.lineWidth = 1; ctx.strokeStyle = C.muted;
-      agents.forEach((a) => {
-        if (a.trail.length < 2) return;
-        ctx.globalAlpha = 0.35; ctx.beginPath();
-        a.trail.forEach(([x, z], i) => { const p = project(x, FLOOR, z); i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); });
-        stroke();
-      });
-      ctx.globalAlpha = 1; ctx.fillStyle = C.ink;
-      ctx.beginPath();
-      agents.forEach((a) => {
-        const s = 0.065, fx = Math.cos(a.h), fz = Math.sin(a.h);
-        const tip = project(a.x + fx * s * 1.6, FLOOR, a.z + fz * s * 1.6);
-        const l = project(a.x - fx * s - fz * s, FLOOR, a.z - fz * s + fx * s);
-        const r = project(a.x - fx * s + fz * s, FLOOR, a.z - fz * s - fx * s);
-        ctx.moveTo(tip[0], tip[1]); ctx.lineTo(l[0], l[1]); ctx.lineTo(r[0], r[1]); ctx.closePath();
-      });
-      ctx.fill(); drawCalls++;
-
-      // cursor ring on the floor
-      if (pointer) {
-        ctx.strokeStyle = C.signal; ctx.globalAlpha = 0.6; ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let i = 0; i <= 32; i++) {
-          const t = (i / 32) * Math.PI * 2, p = project(pointer[0] + Math.cos(t) * 0.55, FLOOR, pointer[1] + Math.sin(t) * 0.55);
-          i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
-        }
-        stroke(); ctx.globalAlpha = 1;
-      }
-
-      // meshes: shadow footprint + wireframe
-      objects.forEach((obj) => {
-        const verts = objectWorldVerts(obj);
-        const pts = verts.map((v) => project(v[0], v[1], v[2]));
-        obj.screen = pts;
-
-        // soft drop shadow: object's footprint projected onto the floor
-        ctx.globalAlpha = 0.12; ctx.strokeStyle = C.ink; ctx.lineWidth = 1;
-        ctx.beginPath();
-        obj.mesh.e.forEach(([a, b]) => {
-          const p = project(verts[a][0], FLOOR, verts[a][2]), q = project(verts[b][0], FLOOR, verts[b][2]);
-          ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]);
-        });
-        stroke();
-
-        const isSel = obj === selected, isHover = obj === hoverObj;
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = isSel || isHover ? C.signal : C.ink;
-        ctx.lineWidth = isSel ? 1.6 : 1.1;
-        ctx.beginPath();
-        obj.mesh.e.forEach(([a, b]) => { ctx.moveTo(pts[a][0], pts[a][1]); ctx.lineTo(pts[b][0], pts[b][1]); });
-        stroke();
-
-        // screen-space bounds, used for picking and the selection brackets
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        pts.forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
-        obj.bounds = [x0, y0, x1, y1];
-
-        if (isSel) {
-          const pad = 8, L = 12;
-          x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
-          ctx.strokeStyle = C.signal; ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]].forEach(([x, y, dx, dy]) => {
-            ctx.moveTo(x + dx * L, y); ctx.lineTo(x, y); ctx.lineTo(x, y + dy * L);
-          });
-          stroke();
-          ctx.fillStyle = C.signal;
-          ctx.font = "700 12px Urbanist, system-ui, sans-serif";
-          ctx.fillText(`${obj.name}  ${obj.mesh.tris} tris`, x0, y0 - 8);
-        }
-      });
-      ctx.globalAlpha = 1;
-    }
-
-    /* ---- simulation ---- */
-    const stepAgents = (dt) => {
-      agents.forEach((a, i) => {
-        a.wander += (Math.random() - 0.5) * 3 * dt;
-        let dx = Math.cos(a.h + a.wander * 0.6), dz = Math.sin(a.h + a.wander * 0.6);
-        let speed = 0.42;
-
-        // stay on the grid
-        const edge = GRID - 0.35;
-        if (Math.abs(a.x) > edge || Math.abs(a.z) > edge) { dx += -a.x * 1.5; dz += -a.z * 1.5; }
-
-        // keep clear of the meshes
-        objects.forEach((o) => {
-          const ox = a.x - o.pos[0], oz = a.z - o.pos[2], d = Math.hypot(ox, oz);
-          if (d < 0.6) { dx += (ox / d) * (0.6 - d) * 6; dz += (oz / d) * (0.6 - d) * 6; }
-        });
-
-        // separation from other agents
-        agents.forEach((b, j) => {
-          if (i === j) return;
-          const sx = a.x - b.x, sz = a.z - b.z, d = Math.hypot(sx, sz);
-          if (d > 0 && d < 0.3) { dx += (sx / d) * (0.3 - d) * 4; dz += (sz / d) * (0.3 - d) * 4; }
-        });
-
-        // flee the cursor
-        if (pointer) {
-          const px = a.x - pointer[0], pz = a.z - pointer[1], d = Math.hypot(px, pz);
-          if (d < 0.9 && d > 0) { dx += (px / d) * (0.9 - d) * 8; dz += (pz / d) * (0.9 - d) * 8; speed = 1.1; }
-        }
-
-        // turn smoothly toward the desired heading
-        const want = Math.atan2(dz, dx);
-        let diff = want - a.h;
-        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-        a.h += diff * Math.min(1, dt * 4);
-        a.x += Math.cos(a.h) * speed * dt;
-        a.z += Math.sin(a.h) * speed * dt;
-
-        a.trail.push([a.x, a.z]);
-        if (a.trail.length > 40) a.trail.shift();
-      });
-    };
-
-    const tick = (now) => {
-      const frameMs = now - last;
-      const dt = Math.min(0.05, frameMs / 1000);
-      last = now;
-
-      if (!paused) {
-        simTime += dt;
-        objects.forEach((o) => { o.rot += o.spin * dt; });
-        stepAgents(dt);
-      }
-      if (orbit && !dragging) yaw += dt * 0.1;
-
-      render();
-
-      fpsAcc += frameMs; fpsFrames++;
-      msAvg += (frameMs - msAvg) * 0.1;
-      hudTimer += frameMs;
-      if (hudTimer > 250) {
-        hud.fps.textContent = String(Math.round(1000 / (fpsAcc / fpsFrames))).padStart(6, "0");
-        hud.ms.textContent = msAvg.toFixed(1).padStart(4, "0") + " ms";
-        hud.draws.textContent = String(drawCalls).padStart(2, "0");
-        fpsAcc = 0; fpsFrames = 0; hudTimer = 0;
-      }
-      raf = visible ? requestAnimationFrame(tick) : 0;
-    };
-
-    /* ---- HUD + controls ---- */
-    const setOrbit = (on) => { orbit = on; hud.orbit.setAttribute("aria-pressed", String(on)); hud.orbit.querySelector("b").textContent = on ? "On" : "Off"; };
-    const setPaused = (on) => { paused = on; hud.pause.setAttribute("aria-pressed", String(on)); hud.pause.querySelector("b").textContent = on ? "On" : "Off"; };
-    const syncThemeLabel = () => { hud.theme.querySelector("b").textContent = document.documentElement.dataset.theme === "dark" ? "Dark" : "Light"; };
-    const setSelected = (o) => { selected = o; hud.selected.textContent = o ? o.name : "None"; if (!raf) render(); };
-
-    hud.entities.textContent = String(objects.length + agents.length).padStart(2, "0");
-    hud.tris.textContent = triCount.toLocaleString("en-US");
-    hud.orbit.addEventListener("click", () => setOrbit(!orbit));
-    hud.pause.addEventListener("click", () => setPaused(!paused));
-    hud.theme.addEventListener("click", () => document.querySelector(".theme-toggle").click());
-    document.addEventListener("themechange", () => { readColours(); syncThemeLabel(); if (!raf) render(); });
-    syncThemeLabel();
-    setOrbit(orbit);
-
-    document.addEventListener("keydown", (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.target.closest("input, textarea, select, [contenteditable]")) return;
-      const k = e.key.toLowerCase();
-      if (k === "o") setOrbit(!orbit);
-      else if (k === "p") setPaused(!paused);
-      else if (k === "t") document.querySelector(".theme-toggle").click();
-      else if (k === "escape" && selected) setSelected(null);
+    let shown = 0;
+    covers.forEach((cover) => {
+      const match = tag === "all" || cover.dataset.tags.split(" ").includes(tag);
+      cover.classList.toggle("is-hidden", !match);
+      if (match) shown++;
     });
+    FX.pop(count, shown);
+    $("filter-status").textContent = tag === "all"
+      ? `Showing all ${covers.length} projects.`
+      : `Showing ${shown} of ${covers.length} projects: ${button.textContent}.`;
 
-    const pick = (x, y) => {
-      let best = null, bestD = Infinity;
-      objects.forEach((o) => {
-        if (!o.bounds) return;
-        const [x0, y0, x1, y1] = o.bounds;
-        if (x >= x0 - 10 && x <= x1 + 10 && y >= y0 - 10 && y <= y1 + 10) {
-          const d = Math.hypot(x - (x0 + x1) / 2, y - (y0 + y1) / 2);
-          if (d < bestD) { bestD = d; best = o; }
-        }
-      });
-      return best;
-    };
-
-    canvas.addEventListener("pointermove", (e) => {
-      const r = canvas.getBoundingClientRect();
-      const x = e.clientX - r.left, y = e.clientY - r.top;
-      if (dragging) {
-        dragMoved += Math.abs(e.clientX - dragX) + Math.abs(e.clientY - dragY);
-        yaw += (e.clientX - dragX) * 0.006;
-        pitch = Math.min(1.25, Math.max(0.12, pitch + (e.clientY - dragY) * 0.004));
-        dragX = e.clientX; dragY = e.clientY;
-      }
-      pointer = e.pointerType === "mouse" ? screenToFloor(x, y) : null;
-      hoverObj = pick(x, y);
-      canvas.style.cursor = dragging ? "grabbing" : hoverObj ? "pointer" : "grab";
-      if (!raf) render();
+    // the covers that stay slide to their new places instead of jumping
+    if (FX.reduced()) return;
+    covers.forEach((cover) => {
+      if (cover.classList.contains("is-hidden")) return;
+      const from = before.get(cover), to = cover.getBoundingClientRect();
+      const frames = from
+        ? [{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: "none" }]
+        : [{ opacity: 0 }, { opacity: 1 }];
+      cover.animate(frames, { duration: from ? 420 : 300, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
     });
-    canvas.addEventListener("pointerleave", () => { pointer = null; hoverObj = null; });
-    canvas.addEventListener("pointerdown", (e) => {
-      dragging = true; dragMoved = 0; dragX = e.clientX; dragY = e.clientY;
-      canvas.setPointerCapture(e.pointerId);
-    });
-    const endDrag = (e) => {
-      if (dragging && dragMoved < 5 && e.type === "pointerup") {
-        const r = canvas.getBoundingClientRect();
-        setSelected(pick(e.clientX - r.left, e.clientY - r.top));
-      }
-      dragging = false;
-    };
-    canvas.addEventListener("pointerup", endDrag);
-    canvas.addEventListener("pointercancel", endDrag);
-
-    window.addEventListener("resize", resize);
-    resize();
-
-    if (reduceMotion) {
-      setOrbit(false);
-      render();
-    } else {
-      new IntersectionObserver(([entry]) => {
-        visible = entry.isIntersecting;
-        if (visible && !raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
-      }).observe(canvas);
-      raf = requestAnimationFrame(tick);
-    }
-  }
-
-  /* ---------- light / dark theme ---------- */
-  const root = document.documentElement;
-  const toggle = document.querySelector(".theme-toggle");
-  const syncToggle = () => {
-    const dark = root.dataset.theme === "dark";
-    toggle.setAttribute("aria-pressed", String(dark));
   };
-  if (toggle) {
-    syncToggle();
-    toggle.addEventListener("click", () => {
-      root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
-      try { localStorage.setItem("theme", root.dataset.theme); } catch (e) { /* storage unavailable */ }
-      syncToggle();
-      document.dispatchEvent(new Event("themechange"));
-    });
-  }
+  filters.forEach((b) => b.addEventListener("click", () => applyFilter(b)));
 
-  /* ---------- low-health warning demo ----------
-     A browser recreation of the Ember's Escape warning: as heat drops below
-     the threshold, a vignette closes in and the fire's crackle is low-passed. */
-  const heat = document.getElementById("heat");
-  if (heat) {
-    const stage = document.querySelector(".demo-stage");
-    const readout = document.getElementById("heat-value");
-    const soundBtn = document.querySelector(".demo-sound");
-    const THRESHOLD = 0.4;
-    let audio = null;
-
-    const warnAmount = (h) => Math.min(1, Math.max(0, (THRESHOLD - h) / THRESHOLD));
-
-    const update = () => {
-      const h = heat.value / 100;
-      const warn = warnAmount(h);
-      stage.style.setProperty("--heat", h.toFixed(3));
-      stage.style.setProperty("--warn", warn.toFixed(3));
-      stage.classList.toggle("is-critical", h < 0.15);
-      readout.textContent = heat.value;
-      if (audio) {
-        // full heat: bright crackle (~9 kHz). Low heat: muffled (~350 Hz).
-        const cutoff = 350 * Math.pow(9000 / 350, 1 - warn);
-        audio.filter.frequency.setTargetAtTime(cutoff, audio.ctx.currentTime, 0.05);
-        audio.gain.gain.setTargetAtTime(0.5 + 0.5 * h, audio.ctx.currentTime, 0.05);
-      }
-    };
-
-    const startAudio = () => {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      const ctx = new Ctx();
-
-      // two seconds of brown noise for the fire's body
-      const len = ctx.sampleRate * 2;
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      let last = 0;
-      for (let i = 0; i < len; i++) {
-        last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
-        data[i] = last * 3.2;
-      }
-      const body = ctx.createBufferSource();
-      body.buffer = buf;
-      body.loop = true;
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = "lowpass";
-      filter.frequency.value = 9000;
-      filter.Q.value = 0.7;
-
-      const gain = ctx.createGain();
-      gain.gain.value = 1;
-      const master = ctx.createGain();
-      master.gain.value = 0.35;
-
-      body.connect(filter);
-      filter.connect(gain).connect(master).connect(ctx.destination);
-      body.start();
-
-      // random crackles: short bursts of white noise
-      const crackle = () => {
-        if (ctx.state === "closed") return;
-        if (ctx.state === "suspended") { audio.timer = setTimeout(crackle, 250); return; }
-        const n = Math.floor(ctx.sampleRate * 0.012);
-        const b = ctx.createBuffer(1, n, ctx.sampleRate);
-        const d = b.getChannelData(0);
-        for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
-        const src = ctx.createBufferSource();
-        const g = ctx.createGain();
-        g.gain.value = 0.25 + Math.random() * 0.5;
-        src.buffer = b;
-        src.connect(g).connect(filter);
-        src.start();
-        audio.timer = setTimeout(crackle, 40 + Math.random() * 260 * (1.4 - heat.value / 100));
-      };
-
-      audio = { ctx, filter, gain, timer: 0 };
-      crackle();
-      return audio;
-    };
-
-    soundBtn.addEventListener("click", async () => {
-      const on = soundBtn.getAttribute("aria-pressed") !== "true";
-      if (on) {
-        if (!audio) startAudio();
-        else await audio.ctx.resume();
-        if (!audio) { soundBtn.textContent = "Sound isn't supported here"; return; }
-        update();
-      } else if (audio) {
-        await audio.ctx.suspend();
-      }
-      soundBtn.setAttribute("aria-pressed", String(on));
-      soundBtn.textContent = on ? "Turn sound off" : "Turn sound on";
-    });
-
-    heat.addEventListener("input", update);
-    update();
-  }
-
-  /* ---------- project filter ---------- */
-  const filterButtons = document.querySelectorAll(".filter button");
-  const items = document.querySelectorAll(".work .project, .work .index-row");
-  const rows = document.querySelectorAll(".work .wi-row");
-  const status = document.getElementById("filter-status");
-  const indexTitle = document.querySelector(".index-title");
-  const countEl = document.getElementById("work-count");
-  const totalEl = document.getElementById("work-total");
-  const pad = (n) => String(n).padStart(2, "0");
-  if (totalEl) totalEl.textContent = pad(items.length);
-  if (countEl) countEl.textContent = pad(items.length);
-
-  filterButtons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tag = btn.dataset.filter;
-      const matches = (el) => tag === "all" || el.dataset.tags.split(" ").includes(tag);
-      filterButtons.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
-
-      let shown = 0, shownInIndex = 0;
-      items.forEach((el) => {
-        const m = matches(el);
-        el.classList.toggle("is-hidden", !m);
-        if (m) { shown++; if (el.classList.contains("index-row")) shownInIndex++; }
-      });
-      rows.forEach((el) => el.classList.toggle("is-hidden", !matches(el)));
-      if (indexTitle) indexTitle.style.display = shownInIndex === 0 ? "none" : "";
-      if (countEl) countEl.textContent = pad(shown);
-
-      status.textContent = tag === "all"
-        ? ""
-        : `Showing ${shown} of ${items.length} projects tagged “${btn.textContent}”.`;
-    });
+  /* ---------- library: the picked cover's colours spread out from it ---------- */
+  const library = document.querySelector(".library");
+  const wash = library.querySelector(".wash");
+  const spread = (cover, still) => {
+    const area = library.getBoundingClientRect();
+    const r = cover.querySelector(".t-tilt").getBoundingClientRect();
+    const layer = document.createElement("i");
+    const style = getComputedStyle(cover);
+    layer.style.setProperty("--x", r.left + r.width / 2 - area.left + "px");
+    layer.style.setProperty("--y", r.top + r.height / 2 - area.top + "px");
+    layer.style.setProperty("--c", style.getPropertyValue("--c"));
+    layer.style.setProperty("--c2", style.getPropertyValue("--c2"));
+    if (still || FX.reduced()) layer.className = "is-still";
+    // once the new colours cover everything, the ones underneath can go
+    const done = () => { while (wash.firstChild && wash.firstChild !== layer) wash.firstChild.remove(); };
+    layer.addEventListener("animationend", done);
+    if (!wash.classList.contains("is-on")) wash.replaceChildren();
+    wash.append(layer);
+    wash.classList.add("is-on");
+    if (FX.reduced()) done();
+  };
+  const clearWash = () => wash.classList.remove("is-on");
+  covers.forEach((cover) => {
+    const link = cover.querySelector("a");
+    link.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") spread(cover, false); });
+    link.addEventListener("focus", () => { if (link.matches(":focus-visible")) spread(cover, true); });
+    link.addEventListener("blur", clearWash);
   });
+  document.querySelector(".covers").addEventListener("pointerleave", clearWash);
 
-  /* ---------- click-to-load YouTube players ---------- */
-  // YouTube refuses to play embeds that arrive without a Referer header (error 153).
-  // A page opened straight from disk (file://) never sends one, so there we open
-  // the video on YouTube instead. Served over http(s), e.g. GitHub Pages, it plays inline.
-  const canEmbed = location.protocol === "http:" || location.protocol === "https:";
-
-  const mountYT = (btn) => {
-    if (!canEmbed) {
-      btn.addEventListener("click", () => {
-        window.open(`https://www.youtube.com/watch?v=${btn.dataset.id}`, "_blank", "noopener");
-      });
+  /* ---------- YouTube players, loaded on click ----------
+     YouTube refuses embeds that arrive without a Referer header, and a page opened
+     straight from disk never sends one, so there the video opens in a new tab. */
+  const watchUrl = (id) => `https://www.youtube.com/watch?v=${id}`;
+  const mountVideo = (button) => {
+    const id = button.dataset.id;
+    if (!onWeb) {
+      button.addEventListener("click", () => open(watchUrl(id), "_blank", "noopener"));
       return;
     }
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.id;
-      const iframe = document.createElement("iframe");
-      iframe.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`;
-      iframe.title = btn.getAttribute("aria-label").replace(/^Play /, "");
-      iframe.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-      iframe.allowFullscreen = true;
-      iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    button.addEventListener("click", () => {
       const frame = document.createElement("div");
-      frame.className = "yt";
-      frame.appendChild(iframe);
-      btn.replaceWith(frame);
-      iframe.focus();
+      frame.className = "yt is-loading";
+      const title = button.getAttribute("aria-label").replace(/^Play /, "");
+      const poster = button.querySelector("img").cloneNode();
+      const player = document.createElement("iframe");
+      player.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`;
+      player.title = title;
+      player.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+      player.allowFullscreen = true;
+      player.referrerPolicy = "strict-origin-when-cross-origin";
+      const shimmer = document.createElement("canvas");
+      shimmer.className = "t-organic";
+      shimmer.setAttribute("aria-hidden", "true");
+      const wait = document.createElement("span");
+      wait.className = "yt-wait";
+      wait.innerHTML = '<span class="t-shimmer" data-text="Loading the video">Loading the video</span>';
+      frame.append(poster, player, shimmer, wait);
+      button.replaceWith(frame);
+
+      const light = FX.organic(shimmer);
+      light.start();
+      let settled = false;
+      const settle = () => { settled = true; light.stop(); };
+      player.addEventListener("load", () => { if (!settled) { settle(); frame.classList.add("is-ready"); player.focus(); } });
+      const blocked = () => {
+        if (settled) return;
+        settle();
+        player.remove();
+        wait.innerHTML = `The video didn’t load here. <a href="${watchUrl(id)}">Watch it on YouTube</a>`;
+      };
+      document.addEventListener("securitypolicyviolation", blocked, { once: true });
+      setTimeout(blocked, 12000);
     }, { once: true });
   };
-  document.querySelectorAll("button.yt").forEach(mountYT);
+  document.querySelectorAll("button.yt").forEach(mountVideo);
 
-  /* ---------- tabbed project videos ---------- */
+  /* ---------- video tabs ---------- */
   document.querySelectorAll(".video-tabs").forEach((list) => {
     const tabs = [...list.querySelectorAll('[role="tab"]')];
-    const panel = document.getElementById(tabs[0].getAttribute("aria-controls"));
-    const note = list.closest(".project-video").querySelector(".video-note");
+    const panel = $(tabs[0].getAttribute("aria-controls"));
+    const note = $("ee-note");
 
     const select = (tab, focus) => {
       tabs.forEach((t) => {
-        const on = t === tab;
-        t.setAttribute("aria-selected", String(on));
-        t.tabIndex = on ? 0 : -1;
+        t.setAttribute("aria-selected", String(t === tab));
+        t.tabIndex = t === tab ? 0 : -1;
       });
       panel.setAttribute("aria-labelledby", tab.id);
-      const id = tab.dataset.id;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "yt";
-      btn.dataset.id = id;
-      btn.setAttribute("aria-label", "Play " + tab.dataset.label);
-      btn.innerHTML = `<img src="https://i.ytimg.com/vi/${id}/hqdefault.jpg" alt="" width="480" height="360"><span class="play" aria-hidden="true"></span>`;
-      panel.replaceChildren(btn);
-      mountYT(btn);
-      if (note) note.textContent = tab.dataset.note;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "yt";
+      button.dataset.id = tab.dataset.id;
+      button.setAttribute("aria-label", "Play " + tab.dataset.label);
+      button.innerHTML = `<img src="${tab.dataset.poster}" alt="" width="1280" height="720"><span class="play" aria-hidden="true"></span>`;
+      panel.replaceChildren(button);
+      mountVideo(button);
+      note.textContent = tab.dataset.note;
       if (focus) tab.focus();
     };
-
     tabs.forEach((tab, i) => {
       tab.addEventListener("click", () => { if (tab.getAttribute("aria-selected") !== "true") select(tab); });
       tab.addEventListener("keydown", (e) => {
-        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
         if (!step) return;
         e.preventDefault();
         select(tabs[(i + step + tabs.length) % tabs.length], true);
@@ -639,17 +159,211 @@
     });
   });
 
-  /* ---------- copy email ---------- */
-  document.querySelectorAll(".copy").forEach((btn) => {
-    const label = btn.textContent;
-    btn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(btn.dataset.copy);
-        btn.textContent = "Email copied";
-      } catch {
-        btn.textContent = "Copy failed. Select the address above.";
+  /* ---------- the low-heat warning from Ember's Escape ----------
+     Below the threshold a vignette closes in and the fire is low-pass filtered. */
+  const heat = $("heat");
+  if (heat) {
+    const stage = document.querySelector(".demo-stage");
+    const button = document.querySelector(".demo-sound");
+    const label = button.querySelector(".demo-sound-label");
+    const THRESHOLD = 0.4;
+    let audio = null;
+
+    const update = () => {
+      const h = heat.value / 100;
+      const warn = Math.min(1, Math.max(0, (THRESHOLD - h) / THRESHOLD));
+      stage.style.setProperty("--heat", h.toFixed(3));
+      stage.style.setProperty("--warn", warn.toFixed(3));
+      stage.classList.toggle("is-critical", h < 0.15);
+      $("heat-value").textContent = heat.value;
+      if (!audio) return;
+      const cutoff = 350 * (9000 / 350) ** (1 - warn); // bright crackle down to a muffled rumble
+      audio.filter.frequency.setTargetAtTime(cutoff, audio.ctx.currentTime, 0.05);
+      audio.gain.gain.setTargetAtTime(0.5 + 0.5 * h, audio.ctx.currentTime, 0.05);
+    };
+
+    const startAudio = () => {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return null;
+      const ctx = new Context();
+
+      // two seconds of brown noise, looped, for the body of the fire
+      const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const data = noise.getChannelData(0);
+      for (let i = 0, last = 0; i < data.length; i++) {
+        last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+        data[i] = last * 3.2;
       }
-      setTimeout(() => { btn.textContent = label; }, 2200);
+      const body = ctx.createBufferSource();
+      body.buffer = noise;
+      body.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 9000;
+      const gain = ctx.createGain();
+      const master = ctx.createGain();
+      master.gain.value = 0.35;
+      body.connect(filter).connect(gain).connect(master).connect(ctx.destination);
+      body.start();
+
+      // crackles: very short bursts of white noise at random moments
+      const crackle = () => {
+        if (ctx.state === "running") {
+          const burst = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.012), ctx.sampleRate);
+          const d = burst.getChannelData(0);
+          for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
+          const source = ctx.createBufferSource();
+          const level = ctx.createGain();
+          level.gain.value = 0.25 + Math.random() * 0.5;
+          source.buffer = burst;
+          source.connect(level).connect(filter);
+          source.start();
+        }
+        setTimeout(crackle, 40 + Math.random() * 260 * (1.4 - heat.value / 100));
+      };
+      crackle();
+      return { ctx, filter, gain };
+    };
+
+    button.addEventListener("click", async () => {
+      const on = button.getAttribute("aria-pressed") !== "true";
+      if (on) {
+        audio = audio || startAudio();
+        if (!audio) { label.textContent = "No sound here"; return; }
+        await audio.ctx.resume();
+        update();
+      } else {
+        await audio.ctx.suspend();
+      }
+      button.setAttribute("aria-pressed", String(on));
+      label.textContent = on ? "Sound on" : "Sound off";
+      FX.swap(button, on);
     });
+    heat.addEventListener("input", update);
+    update();
+  }
+
+  /* ---------- copy my email ---------- */
+  const say = $("copy-status");
+  const copyText = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const copyButton = document.querySelector(".copy");
+  const copyMenu = document.querySelector(".menu-copy");
+  let copyTimer = 0, menuTimer = 0;
+
+  copyButton.addEventListener("click", async () => {
+    const label = copyButton.querySelector(".copy-label");
+    const check = copyButton.querySelector(".t-success-check");
+    const ok = await copyText(copyButton.dataset.copy);
+    label.textContent = say.textContent = ok ? "Email copied" : "Select the address above";
+    clearTimeout(copyTimer);
+    if (ok) {
+      check.dataset.state = "out";
+      void check.offsetWidth;      // restart the animation if it is already showing
+      check.dataset.state = "in";
+      copyButton.classList.add("is-copied");
+    }
+    copyTimer = setTimeout(() => {
+      label.textContent = "Copy email";
+      check.dataset.state = "out";
+      copyButton.classList.remove("is-copied");
+      say.textContent = "";
+    }, 2400);
   });
+
+  copyMenu.addEventListener("click", async () => {
+    const label = copyMenu.querySelector(".menu-copy-label");
+    const ok = await copyText(copyMenu.dataset.copy);
+    label.textContent = say.textContent = ok ? "Email copied" : copyMenu.dataset.copy;
+    FX.swap(copyMenu, ok);
+    clearTimeout(menuTimer);
+    menuTimer = setTimeout(() => {
+      label.textContent = "Copy my email";
+      FX.swap(copyMenu, false);
+      say.textContent = "";
+    }, ok ? 2400 : 6000);
+  });
+
+  /* ---------- resume buttons show up once resume.pdf is on the site ---------- */
+  if (onWeb) {
+    fetch("resume.pdf", { method: "HEAD" }).then((r) => {
+      if (!r.ok) return;
+      document.querySelectorAll("[data-resume]").forEach((el) => { el.hidden = false; });
+      document.querySelectorAll("[data-no-resume]").forEach((el) => { el.hidden = true; });
+    }).catch(() => {});
+  }
+
+  /* ---------- Salad Launcher's releases, from GitHub ----------
+     The page already lists the releases up to the day it was written. This adds
+     newer ones, so the version and the timeline stay right without an edit. */
+  const RELEASES = "https://api.github.com/repos/OrianAkash/SaladLauncher/releases?per_page=30";
+  const WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+
+  const getReleases = async () => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("releases"));
+      if (saved && Date.now() - saved.at < 30 * 60 * 1000) return saved.list;
+    } catch { /* storage is off, or nothing saved yet */ }
+    const response = await fetch(RELEASES, { headers: { Accept: "application/vnd.github+json" } });
+    if (!response.ok) throw new Error("GitHub answered " + response.status);
+    const list = (await response.json())
+      .filter((r) => !r.draft && !r.prerelease && /^v?\d+\.\d+\.\d+$/.test(r.tag_name))
+      .map((r) => ({ version: r.tag_name.replace(/^v/, ""), at: r.published_at, notes: (r.body || "").slice(0, 600) }))
+      .sort((a, b) => a.at.localeCompare(b.at));
+    try { sessionStorage.setItem("releases", JSON.stringify({ at: Date.now(), list })); } catch { /* storage is off */ }
+    return list;
+  };
+
+  // "- Quick launch: press Ctrl + Alt + G anywhere..." becomes "Quick launch"
+  const headline = (notes) => {
+    const first = (notes.match(/^\s*[-*]\s+(.+)$/m) || [])[1];
+    if (!first) return "";
+    const plain = first.replace(/[`*_]/g, "");
+    const colon = plain.indexOf(":");
+    const text = colon > 0 && colon < 42 ? plain.slice(0, colon) : plain.split(/[.,(]/)[0];
+    return text.length > 60 ? text.slice(0, 57).replace(/\s+\S*$/, "") + "…" : text;
+  };
+  const day = (iso, year) => new Date(iso).toLocaleDateString("en-GB", {
+    day: "numeric", month: "short", year: year ? "numeric" : undefined, timeZone: "Asia/Singapore",
+  });
+
+  const showReleases = (list) => {
+    if (!list.length) return;
+    const latest = list[list.length - 1];
+    const ol = $("releases");
+    const known = new Set([...ol.children].map((li) => li.dataset.v));
+    list.filter((r) => !known.has(r.version)).forEach((r) => {
+      const li = document.createElement("li");
+      li.dataset.v = r.version;
+      const b = document.createElement("b"), time = document.createElement("time"), note = document.createElement("span");
+      b.textContent = r.version;
+      time.dateTime = r.at;
+      time.textContent = day(r.at);
+      note.textContent = headline(r.notes);
+      li.append(b, time, note);
+      ol.append(li);
+    });
+    // room for eight: the first release and the latest seven
+    while (ol.children.length > 8) ol.children[1].remove();
+    [...ol.children].forEach((li, i) => li.style.setProperty("--n", i));
+    $("rel-count").textContent = WORDS[list.length] || list.length;
+    $("live-date").textContent = day(latest.at, true);
+    return latest.version;
+  };
+
+  if (onWeb) {
+    const version = $("live-version");
+    version.dataset.value = version.textContent;
+    getReleases().then((list) => {
+      const latest = showReleases(list);
+      // let the number change while it is on screen, so the change is seen
+      if (latest && latest !== version.dataset.value) FX.near(version, () => FX.pop(version, latest), "0px");
+    }).catch(() => { /* offline or rate limited: the page keeps what it was written with */ });
+  }
 })();
