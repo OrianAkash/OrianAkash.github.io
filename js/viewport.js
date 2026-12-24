@@ -4,11 +4,14 @@
 // meshes and get their colours when you point at them or at their label.
 //
 // Drag to orbit, O auto-orbit, P pause, T theme. The HUD shows measured numbers.
+// Click an object, or its label, to open its project.
 (() => {
   "use strict";
 
   const canvas = document.getElementById("scene");
-  const ctx = canvas && canvas.getContext && canvas.getContext("2d");
+  // ctx is the canvas being drawn on: the scene's own, or for a moment while a
+  // project opens, the one that holds its object above the colours
+  let ctx = canvas && canvas.getContext && canvas.getContext("2d");
   if (!ctx) return;
 
   const reduced = FX.reduced();
@@ -190,12 +193,13 @@
     return { v, f, c, seam };
   };
 
+  // look: the view an object is opened from, as yaw (null keeps the camera's own), pitch and distance
   const objects = [
-    { id: "launcher", name: "Salad Launcher", pos: [-1.15, -0.55], turn: Math.PI + 0.45, top: 0.84, fine: 1, mesh: (t, k) => launcherMesh(k) },
-    { id: "ember", name: "Ember’s Escape", pos: [-0.05, 0.55], turn: 0, top: 1.08, fine: 0.5, mesh: (t) => flameMesh(t) },
-    { id: "goap", name: "GOAP", pos: [0.25, -1.05], turn: 0.2, top: 0.6, fine: 1, ring: 0.6, mesh: () => outpostMesh },
-    { id: "seam", name: "Seam Carving", pos: [1.35, -0.15], turn: -0.1, top: 0.5, fine: 0.45, mesh: (t) => energyMesh(t) },
-    { id: "atelier", name: "Atelier3D", pos: [-1.3, 1.25], turn: Math.PI + 0.3, top: 0.72, fine: 1, mesh: (t) => blocksMesh(t) },
+    { id: "launcher", name: "Salad Launcher", pos: [-1.15, -0.55], turn: Math.PI + 0.45, top: 0.84, fine: 1, look: [0.75, 0.24, 3], mesh: (t, k) => launcherMesh(k) },
+    { id: "ember", name: "Ember’s Escape", pos: [-0.05, 0.55], turn: 0, top: 1.08, fine: 0.5, look: [null, 0.3, 3], mesh: (t) => flameMesh(t) },
+    { id: "goap", name: "GOAP", pos: [0.25, -1.05], turn: 0.2, top: 0.6, fine: 1, ring: 0.6, look: [null, 0.62, 3.1], mesh: () => outpostMesh },
+    { id: "seam", name: "Seam Carving", pos: [1.35, -0.15], turn: -0.1, top: 0.5, fine: 0.45, look: [null, 0.74, 3], mesh: (t) => energyMesh(t) },
+    { id: "atelier", name: "Atelier3D", pos: [-1.3, 1.25], turn: Math.PI + 0.3, top: 0.72, fine: 1, look: [0.55, 0.3, 2.8], mesh: (t) => blocksMesh(t) },
   ];
   objects.forEach((o) => {
     o.k = 0;
@@ -205,6 +209,11 @@
     o.link.addEventListener("pointerleave", () => { o.pointed = false; wake(); });
     o.link.addEventListener("focus", () => { o.focused = true; wake(); });
     o.link.addEventListener("blur", () => { o.focused = false; wake(); });
+    o.link.addEventListener("click", (e) => {
+      if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;  // a new tab, as usual
+      e.preventDefault();
+      openProject(o);
+    });
   });
 
   /* ---------- agents that wander, avoid the objects and run from the cursor ---------- */
@@ -220,6 +229,13 @@
   let swing = -0.9;
   let yaw = 0.1 + SWING * Math.sin(swing), pitch = 0.47;
   let sinY = 0, cosY = 1, sinP = 0, cosP = 1;
+  // the point the camera turns around, how far back it sits, how far it is zoomed in
+  // and how far that point is moved on the screen. These only change while a project opens.
+  const REST = { x: 0, y: 0, z: 0, dist: DIST, zoom: 1, ox: 0, oy: 0 };
+  const cam = { ...REST };
+  const NEAR = 0.2;   // anything closer to the camera than this is not drawn
+  let F = 1, CX = 0, CY = 0;
+  let opening = null, ghost = 0;   // see "opening a project" at the end
   let orbit = !reduced, paused = false;
   let time = 0, last = performance.now(), born = last;
   let pointer = null, hover = null, selected = null;
@@ -227,15 +243,24 @@
   let visible = true, raf = 0;
   let fpsTime = 0, fpsFrames = 0, msAvg = 16.7, hudTime = 0, draws = 0, tris = 0;
 
-  const aim = () => { sinY = Math.sin(yaw); cosY = Math.cos(yaw); sinP = Math.sin(pitch); cosP = Math.cos(pitch); };
-
-  // world -> screen; the third value is the depth, used for sorting
-  const project = (x, y, z) => {
-    const x1 = x * cosY - z * sinY, z1 = x * sinY + z * cosY;
-    const y2 = y * cosP + z1 * sinP, z2 = z1 * cosP - y * sinP;
-    const s = f / (z2 + DIST);
-    return [cx + x1 * s, cy - y2 * s, z2];
+  const aim = () => {
+    sinY = Math.sin(yaw); cosY = Math.cos(yaw); sinP = Math.sin(pitch); cosP = Math.cos(pitch);
+    F = f * cam.zoom; CX = cx + cam.ox; CY = cy + cam.oy;
   };
+
+  // world -> camera space: across, up, and the distance in front of the camera
+  const view = (x, y, z) => {
+    x -= cam.x; y -= cam.y; z -= cam.z;
+    const x1 = x * cosY - z * sinY, z1 = x * sinY + z * cosY;
+    return [x1, y * cosP + z1 * sinP, z1 * cosP - y * sinP + cam.dist];
+  };
+  // camera space -> screen; the third value is the depth, used for sorting
+  const toScreen = ([x, y, d]) => {
+    const s = F / Math.max(NEAR, d);
+    return [CX + x * s, CY - y * s, d];
+  };
+  const project = (x, y, z) => toScreen(view(x, y, z));
+  const behind = (pts) => pts.some((p) => p[2] < NEAR);
 
   // screen -> the point on the floor under it, or null
   const toFloor = (sx, sy) => {
@@ -243,7 +268,8 @@
       const y1 = y * cosP - z * sinP, z1 = y * sinP + z * cosP;
       return [x * cosY + z1 * sinY, y1, -x * sinY + z1 * cosY];
     };
-    const o = back([0, 0, -DIST]), d = back([(sx - cx) / f, (cy - sy) / f, 1]);
+    const o = back([0, 0, -cam.dist]), d = back([(sx - CX) / F, (CY - sy) / F, 1]);
+    o[0] += cam.x; o[1] += cam.y; o[2] += cam.z;
     if (Math.abs(d[1]) < 1e-5) return null;
     const t = (FLOOR - o[1]) / d[1];
     const x = o[0] + d[0] * t, z = o[2] + d[2] * t;
@@ -286,13 +312,26 @@
       const a = (i / 40) * Math.PI * 2;
       pts.push(project(x + Math.cos(a) * r, FLOOR, z + Math.sin(a) * r));
     }
+    if (behind(pts)) return;
     ctx.beginPath();
     line(pts, true);
     stroke();
   };
+  // a straight line in the world, cut off where it passes behind the camera
+  const segment = (a, b) => {
+    let p = view(a[0], a[1], a[2]), q = view(b[0], b[1], b[2]);
+    if (p[2] < NEAR && q[2] < NEAR) return;
+    if (p[2] < NEAR || q[2] < NEAR) {
+      const t = (NEAR - p[2]) / (q[2] - p[2]);
+      const cut = p.map((v, i) => v + (q[i] - v) * t);
+      if (p[2] < NEAR) p = cut; else q = cut;
+    }
+    line([toScreen(p), toScreen(q)]);
+  };
 
   const LIGHT = [-0.42, 0.78, -0.46];
-  const drawObject = (o) => {
+  // alpha fades the object out; marks is false where the selection corners don't belong
+  const drawObject = (o, alpha = 1, marks = true) => {
     const mesh = o.mesh(time, o.k);
     const s = Math.sin(o.turn), c = Math.cos(o.turn);
     const world = mesh.v.map(([x, y, z]) => [x * c + z * s + o.pos[0], y + FLOOR, -x * s + z * c + o.pos[1]]);
@@ -300,8 +339,10 @@
 
     if (o.ring) {
       ctx.lineWidth = 1;
+      ctx.globalAlpha = alpha;
       ctx.strokeStyle = o.k > 0.02 ? css(mix(rgb(C.muted), [90, 200, 120], o.k)) : C.muted;
       circle(o.pos[0], o.pos[1], o.ring);
+      ctx.globalAlpha = 1;
     }
 
     const facing = s * sinY + c * cosY < 0 ? 1 : -1;
@@ -314,7 +355,7 @@
         area += p[0] * q[1] - q[0] * p[1];
         depth += p[2];
       }
-      if (area <= 0) return;
+      if (area <= 0 || face.some((j) => pts[j][2] < NEAR)) return;
       // parts mounted on a panel are drawn after it, or before it when seen from behind
       const layer = mesh.layer ? mesh.layer[i] * facing : 0;
       list.push([depth / face.length, face, i, layer]);
@@ -322,6 +363,7 @@
     // seam segments are sorted in with the faces, so hills in front hide them
     if (mesh.seam) for (let i = 1; i < mesh.seam.length; i++) {
       const a = pts[mesh.seam[i - 1]], b = pts[mesh.seam[i]];
+      if (behind([a, b])) continue;
       list.push([(a[2] + b[2]) / 2 - 0.075, null, 0, 0, a, b]);
     }
     list.sort((a, b) => a[3] - b[3] || b[0] - a[0]);
@@ -332,9 +374,11 @@
       if (!face) {
         ctx.strokeStyle = o.k > 0.5 ? "#ffffff" : C.signal;
         ctx.lineWidth = 2.6;
+        ctx.globalAlpha = alpha;
         line([a, b]);
         stroke();
         ctx.lineWidth = 1;
+        ctx.globalAlpha = 1;
         return;
       }
       const [p, q, r] = [world[face[0]], world[face[1]], world[face[2]]];
@@ -346,8 +390,9 @@
       const full = mesh.c[i].map((v) => v * (0.66 + 0.4 * lit)).map((v) => Math.min(255, v));
       ctx.fillStyle = css(o.k > 0.01 ? mix(grey, full, o.k) : grey);
       line(face.map((j) => pts[j]), true);
+      ctx.globalAlpha = alpha;
       ctx.fill();
-      ctx.globalAlpha = o.fine * (1 - 0.55 * o.k);
+      ctx.globalAlpha = o.fine * (1 - 0.55 * o.k) * alpha;
       ctx.strokeStyle = C.ink;
       ctx.stroke();
       ctx.globalAlpha = 1;
@@ -359,7 +404,7 @@
     pts.forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
     o.bounds = [x0, y0, x1, y1];
 
-    if (o === selected) {
+    if (marks && o === selected) {
       const L = 12;
       ctx.strokeStyle = C.signal;
       ctx.lineWidth = 1.6;
@@ -379,6 +424,7 @@
       .map((o) => ({ o, at: project(o.pos[0], FLOOR + o.top + 0.06, o.pos[1]) }))
       .sort((a, b) => a.at[2] - b.at[2])
       .forEach(({ o, at }) => {
+        if (at[2] < NEAR) return;
         const L = o.label;
         const x = Math.min(w - L.w - 8, Math.max(8, at[0] - L.w / 2));
         let y = at[1] - L.h - 4;
@@ -418,61 +464,84 @@
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let g = -GRID; g <= GRID + 1e-6; g += step) {
-        line([project(g, FLOOR, -GRID), project(g, FLOOR, GRID)]);
-        line([project(-GRID, FLOOR, g), project(GRID, FLOOR, g)]);
+        segment([g, FLOOR, -GRID], [g, FLOOR, GRID]);
+        segment([-GRID, FLOOR, g], [GRID, FLOOR, g]);
       }
       stroke();
     }
     ctx.globalAlpha = 1;
 
     // the axes, at the world origin
-    const o = project(0, FLOOR, 0);
     ctx.lineWidth = 2;
     ctx.font = "700 11px Urbanist, system-ui, sans-serif";
     [["X", [0.32, FLOOR, 0], "#c8473f"], ["Y", [0, FLOOR + 0.32, 0], "#3f9a57"], ["Z", [0, FLOOR, 0.32], C.signal]].forEach(([name, p, colour]) => {
       const q = project(p[0], p[1], p[2]);
       ctx.strokeStyle = ctx.fillStyle = colour;
       ctx.beginPath();
-      line([o, q]);
+      segment([0, FLOOR, 0], p);
       stroke();
-      ctx.fillText(name, q[0] + 4, q[1] - 4);
+      if (q[2] >= NEAR) ctx.fillText(name, q[0] + 4, q[1] - 4);
     });
 
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = C.muted;
-    ctx.globalAlpha = 0.35;
-    agents.forEach((a) => {
-      if (a.trail.length < 2) return;
+    // while a project opens, everything but its object fades away
+    const keep = 1 - ghost;
+    if (keep > 0.01) {
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = C.muted;
+      ctx.globalAlpha = 0.35 * keep;
+      agents.forEach((a) => {
+        if (a.trail.length < 2) return;
+        const pts = a.trail.map(([x, z]) => project(x, FLOOR, z));
+        if (behind(pts)) return;
+        ctx.beginPath();
+        line(pts);
+        stroke();
+      });
+      ctx.globalAlpha = keep;
+      ctx.fillStyle = C.ink;
       ctx.beginPath();
-      line(a.trail.map(([x, z]) => project(x, FLOOR, z)));
-      stroke();
-    });
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = C.ink;
-    ctx.beginPath();
-    agents.forEach((a) => {
-      const s = 0.06, fx = Math.cos(a.h), fz = Math.sin(a.h);
-      line([
-        project(a.x + fx * s * 1.6, FLOOR, a.z + fz * s * 1.6),
-        project(a.x - fx * s - fz * s, FLOOR, a.z - fz * s + fx * s),
-        project(a.x - fx * s + fz * s, FLOOR, a.z - fz * s - fx * s),
-      ], true);
-    });
-    ctx.fill();
-    draws++;
+      agents.forEach((a) => {
+        const s = 0.06, fx = Math.cos(a.h), fz = Math.sin(a.h);
+        const pts = [
+          project(a.x + fx * s * 1.6, FLOOR, a.z + fz * s * 1.6),
+          project(a.x - fx * s - fz * s, FLOOR, a.z - fz * s + fx * s),
+          project(a.x - fx * s + fz * s, FLOOR, a.z - fz * s - fx * s),
+        ];
+        if (!behind(pts)) line(pts, true);
+      });
+      ctx.fill();
+      draws++;
 
-    if (pointer) {
-      ctx.strokeStyle = C.signal;
-      ctx.globalAlpha = 0.6;
-      circle(pointer[0], pointer[1], 0.5);
+      if (pointer) {
+        ctx.strokeStyle = C.signal;
+        ctx.globalAlpha = 0.6 * keep;
+        circle(pointer[0], pointer[1], 0.5);
+      }
       ctx.globalAlpha = 1;
     }
 
+    const lifted = opening && opening.lifted ? opening.o : null;
     objects
       .map((obj) => [project(obj.pos[0], FLOOR, obj.pos[1])[2], obj])
       .sort((a, b) => b[0] - a[0])
-      .forEach(([, obj]) => drawObject(obj));
+      .forEach(([, obj]) => {
+        const alpha = opening && obj === opening.o ? 1 : keep;
+        if (obj !== lifted && alpha > 0.01) drawObject(obj, alpha);
+      });
+    if (lifted) drawLifted(lifted);
     placeLabels(dt);
+  };
+
+  // while the colours spread, the opened object is drawn above them, on a canvas of its own
+  const drawLifted = (o) => {
+    const { pen, layer, rect, dpr } = opening;
+    pen.setTransform(1, 0, 0, 1, 0, 0);
+    pen.clearRect(0, 0, layer.width, layer.height);
+    pen.setTransform(dpr, 0, 0, dpr, rect.left * dpr, rect.top * dpr);
+    const own = ctx;
+    ctx = pen;
+    drawObject(o, 1, false);
+    ctx = own;
   };
 
   /* ---------- simulation ---------- */
@@ -513,10 +582,12 @@
     const dt = Math.min(0.05, frame / 1000);
     last = now;
     if (!paused) { time += dt; stepAgents(dt); }
-    if (orbit && !dragging) {
+    if (orbit && !dragging && !opening) {
       swing += dt * SWING_SPEED;
       yaw += dt * SWING * SWING_SPEED * Math.cos(swing);
     }
+    const flying = opening && !opening.landed;
+    if (flying) fly(now);
     objects.forEach((o) => {
       const hot = isHot(o, now);
       o.k += ((hot ? 1 : 0) - o.k) * (1 - Math.exp(-dt * (hot ? 11 : 6)));
@@ -524,6 +595,7 @@
       o.link.classList.toggle("is-on", hot);
     });
     render(dt);
+    if (flying) spread(now);
 
     fpsTime += frame; fpsFrames++; hudTime += frame;
     msAvg += (frame - msAvg) * 0.1;
@@ -573,6 +645,12 @@
   setOrbit(orbit);
 
   document.addEventListener("keydown", (e) => {
+    if (opening) {
+      // keys don't reach the page under the colours; after the first moments they skip to the end
+      if (!opening.landed) e.preventDefault();
+      if (!e.repeat) skip();
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey || !visible) return;
     if (e.target.closest("input, textarea, select, [contenteditable]")) return;
     const key = e.key.toLowerCase();
@@ -614,15 +692,262 @@
     canvas.setPointerCapture(e.pointerId);
   });
   const release = (e) => {
-    if (dragging && moved < 5 && e.type === "pointerup") {
+    if (dragging && moved < 5 && e.type === "pointerup" && !opening) {
       const hit = pick(...local(e));
-      select(hit === selected ? null : hit);
+      if (hit) openProject(hit);
+      else select(null);
     }
     dragging = false;
     canvas.classList.remove("is-dragging");
   };
   canvas.addEventListener("pointerup", release);
   canvas.addEventListener("pointercancel", release);
+
+  /* ---------- opening a project ----------
+     The camera frames the object the way an editor frames a selection, and the rest
+     of the scene fades. The project's colours, the ones its cover in Work uses,
+     spread out from behind the object until they fill the screen. The object comes
+     at the camera and gives way to the project's name. Under the colours the page
+     moves to the project, and the colours close down onto its heading, with the
+     name settling into it. After the first moments a key or a click skips to the end. */
+  const OPEN = {
+    frame: 680,          // the camera turns to the object and moves in
+    flood: [260, 460],   // the colours spread out from behind it: start, length
+    dive: [500, 320],    // the object comes at the camera and fades
+    name: [540, 280],    // the name comes into focus
+    land: 840,           // the page moves to the project, out of sight
+    settle: 640,         // the colours close onto the heading, then wipe off it
+    hold: 450,           // skipping works from here on
+  };
+  const LANDING = "cubic-bezier(0.22, 1, 0.36, 1)";
+  const viewport = canvas.closest(".viewport");
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const span = (t, [start, length]) => Math.min(1, Math.max(0, (t - start) / length));
+  const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+  const glide = (t) => 0.5 - Math.cos(Math.PI * t) / 2;   // the camera's move: gentle at both ends
+
+  // where the words of a heading are on the screen, and on how many lines
+  const textBox = (el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map((r) => r.left)), right = Math.max(...rects.map((r) => r.right));
+    const top = Math.min(...rects.map((r) => r.top)), bottom = Math.max(...rects.map((r) => r.bottom));
+    return { left, right, top, bottom, width: right - left, lines: new Set(rects.map((r) => Math.round(r.bottom))).size };
+  };
+
+  // The name is set like the heading it turns into, and larger when that is one line
+  // that still fits. Returns how much larger.
+  const fitName = (name, heading, room) => {
+    const style = getComputedStyle(heading);
+    const size = parseFloat(style.fontSize);
+    const box = textBox(heading);
+    const oneLine = box && box.lines === 1;
+    const grow = oneLine ? Math.min(1.45, Math.max(1, (room * 0.86) / box.width)) : 1;
+    const spacing = parseFloat(style.letterSpacing);
+    Object.assign(name.style, {
+      fontFamily: style.fontFamily,
+      fontWeight: style.fontWeight,
+      fontSize: size * grow + "px",
+      lineHeight: String(parseFloat(style.lineHeight) / size || 1.1),
+      letterSpacing: spacing ? spacing / size + "em" : "normal",
+    });
+    if (!oneLine) {
+      name.style.whiteSpace = "normal";
+      name.style.width = heading.clientWidth + "px";
+    }
+    return grow;
+  };
+
+  function openProject(o) {
+    if (opening) return;
+    const hash = o.link.getAttribute("href");
+    const section = document.getElementById(hash.slice(1));
+    if (!section || !section.animate) { location.hash = hash; return; }
+    const heading = section.querySelector("h2, h3");
+    select(o);
+
+    // the colours, a canvas for the object above them, and the name
+    const el = document.createElement("div");
+    el.className = "portal";
+    el.setAttribute("aria-hidden", "true");
+    const fill = document.createElement("div");
+    fill.className = "portal-fill";
+    const name = document.createElement("p");
+    name.className = "portal-name";
+    name.textContent = heading ? heading.textContent.trim() : o.name;
+    const cover = document.querySelector(`.cover a[href="${hash}"]`);
+    if (cover) {
+      const style = getComputedStyle(cover.closest(".cover"));
+      el.style.setProperty("--c", style.getPropertyValue("--c"));
+      el.style.setProperty("--c2", style.getPropertyValue("--c2"));
+    }
+    el.append(fill, name);
+    document.body.append(el);
+    const vw = el.clientWidth, vh = el.clientHeight;
+    const grow = heading ? fitName(name, heading, vw) : 1;
+    name.style.left = (vw - name.offsetWidth) / 2 + "px";
+    name.style.top = (vh - name.offsetHeight) / 2 + "px";
+
+    const rect = canvas.getBoundingClientRect();
+    // t0 is set by the first frame, so that frame is the start
+    const op = (opening = { o, hash, section, heading, el, fill, name, grow, vw, vh, rect, t0: null, at: performance.now(), anims: [] });
+    viewport.classList.add("is-opening");
+    el.addEventListener("pointerdown", skip);
+    // the page stays where it is until the colours have covered it
+    const still = (e) => { if (!op.landed) e.preventDefault(); };
+    el.addEventListener("wheel", still, { passive: false });
+    el.addEventListener("touchmove", still, { passive: false });
+
+    if (reduced) {
+      // no camera move and no spreading: the colours and the name fade in, and out again
+      const show = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease", fill: "forwards" });
+      show.onfinish = land;
+      op.anims = [show];
+      return;
+    }
+
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const layer = document.createElement("canvas");
+    layer.className = "portal-object";
+    layer.width = Math.round(vw * dpr);
+    layer.height = Math.round(vh * dpr);
+    el.insertBefore(layer, name);
+    const pen = layer.getContext("2d");
+    pen.lineJoin = pen.lineCap = "round";
+    fill.style.clipPath = "circle(0px at 50% 50%)";
+    name.style.opacity = "0";
+
+    // the view it is opened from, turned the short way round
+    const [lookYaw, lookPitch, lookDist] = o.look;
+    let toYaw = lookYaw ?? yaw + (orbit && Math.cos(swing) < 0 ? -0.35 : 0.35);
+    toYaw += Math.round((yaw - toYaw) / (Math.PI * 2)) * Math.PI * 2;
+    const centre = [o.pos[0], FLOOR + o.top * 0.5, o.pos[1]];
+    Object.assign(op, {
+      layer, pen, dpr, centre,
+      from: { ...cam, yaw, pitch },
+      // the object ends up in the middle of the screen
+      to: {
+        x: centre[0], y: centre[1], z: centre[2], dist: lookDist, zoom: 1.28,
+        ox: vw / 2 - rect.left - cx, oy: vh / 2 - rect.top - cy, yaw: toYaw, pitch: lookPitch,
+      },
+    });
+  }
+
+  // the camera's part, before each frame is drawn
+  function fly(now) {
+    const op = opening;
+    if (op.t0 === null) op.t0 = now;
+    const t = now - op.t0;
+    const k = glide(Math.min(1, Math.max(0, t / OPEN.frame)));
+    ["x", "y", "z", "dist", "ox", "oy"].forEach((key) => { cam[key] = lerp(op.from[key], op.to[key], k); });
+    cam.zoom = lerp(op.from.zoom, op.to.zoom, k) * (1 + 2.4 * span(t, OPEN.dive) ** 2);
+    yaw = lerp(op.from.yaw, op.to.yaw, k);
+    pitch = lerp(op.from.pitch, op.to.pitch, k);
+    ghost = 1 - (1 - span(t, [0, 260])) ** 2;
+    op.lifted = t >= OPEN.flood[0];
+  }
+
+  // the colours, the object's canvas and the name, once the frame is drawn
+  function spread(now) {
+    const op = opening, t = now - op.t0;
+    if (op.lifted) {
+      // a circle centred on the object, starting out hidden behind it
+      const c = project(...op.centre);
+      const x = c[0] + op.rect.left, y = c[1] + op.rect.top;
+      const [x0, y0, x1, y1] = op.o.bounds;
+      const r = lerp(0.35 * Math.max(x1 - x0, y1 - y0), Math.hypot(Math.max(x, op.vw - x), Math.max(y, op.vh - y)) + 2, span(t, OPEN.flood) ** 2);
+      op.fill.style.clipPath = `circle(${r.toFixed(1)}px at ${x.toFixed(1)}px ${y.toFixed(1)}px)`;
+      op.fill.style.setProperty("--x", x.toFixed(1) + "px");
+      op.fill.style.setProperty("--y", y.toFixed(1) + "px");
+      op.layer.style.opacity = String(1 - span(t, OPEN.dive) ** 1.5);
+    }
+    const n = easeInOut(span(t, OPEN.name));
+    op.name.style.opacity = String(n);
+    op.name.style.filter = n < 1 ? `blur(${((1 - n) * 10).toFixed(2)}px)` : "";
+    op.name.style.transform = n < 1 ? `scale(${(1.04 - 0.04 * n).toFixed(4)})` : "";
+    if (t >= OPEN.land) land();
+  }
+
+  function land() {
+    const op = opening;
+    if (!op || op.landed) return;
+    op.landed = true;
+    op.lifted = false;
+    if (op.layer) op.layer.remove();
+    op.fill.style.clipPath = "";
+    Object.assign(op.name.style, { opacity: "", filter: "", transform: "" });
+
+    // out of sight, go to the project in one step, to where the link would have scrolled
+    const root = document.documentElement;
+    if (location.hash !== op.hash) history.pushState(null, "", op.hash);
+    root.style.scrollBehavior = "auto";
+    op.section.scrollIntoView({ block: "start" });
+    root.style.scrollBehavior = "";
+    if (!op.section.hasAttribute("tabindex")) op.section.tabIndex = -1;
+    op.section.focus({ preventScroll: true });
+
+    // the viewport goes back to how it was before the click, ready for the way back
+    Object.assign(cam, REST);
+    if (op.from) { yaw = op.from.yaw; pitch = op.from.pitch; }
+    ghost = 0;
+    viewport.classList.remove("is-opening");
+    objects.forEach((obj) => { obj.label.placed = false; });
+    render();
+
+    settle(op);
+  }
+
+  // the colours close down onto the heading while the name moves into it, then wipe off it
+  function settle(op) {
+    const { el, name, heading, vw, vh } = op;
+    el.style.pointerEvents = "none";   // the page can be used as soon as it is there
+    const hurry = () => op.anims.forEach((a) => a.finish());
+    const done = () => {
+      el.remove();
+      removeEventListener("wheel", hurry);
+      removeEventListener("touchstart", hurry);
+      if (opening === op) opening = null;
+    };
+    addEventListener("wheel", hurry, { passive: true });
+    addEventListener("touchstart", hurry, { passive: true });
+
+    const box = heading && textBox(heading);
+    if (reduced || !box || box.bottom < 0 || box.top > vh) {
+      const fade = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, delay: reduced ? 120 : 0, easing: "ease", fill: "forwards" });
+      fade.onfinish = done;
+      op.anims = [fade];
+      return;
+    }
+
+    const size = parseFloat(getComputedStyle(heading).fontSize);
+    const top = Math.max(0, box.top - size * 0.06), bottom = Math.max(0, vh - box.bottom - size * 0.06);
+    const left = Math.max(0, box.left - size * 0.12), right = Math.max(0, vw - box.right - size * 0.12);
+    const inset = (l) => `inset(${top.toFixed(1)}px ${right.toFixed(1)}px ${bottom.toFixed(1)}px ${l.toFixed(1)}px round 4px)`;
+    const shut = el.animate([
+      { clipPath: "inset(0px 0px 0px 0px round 0px)", easing: LANDING },
+      { clipPath: inset(left), offset: 0.74, easing: "cubic-bezier(0.65, 0, 0.35, 1)" },
+      { clipPath: inset(vw - right) },
+    ], { duration: OPEN.settle, fill: "forwards" });
+
+    const from = name.getBoundingClientRect(), to = heading.getBoundingClientRect(), s = 1 / op.grow;
+    const dx = to.left + (from.width * s) / 2 - (from.left + from.width / 2);
+    const dy = to.top + (from.height * s) / 2 - (from.top + from.height / 2);
+    const move = name.animate(
+      [{ transform: "none" }, { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${s.toFixed(4)})` }],
+      { duration: OPEN.settle * 0.74, easing: LANDING, fill: "forwards" },
+    );
+    shut.onfinish = done;
+    op.anims = [shut, move];
+  }
+
+  function skip() {
+    const op = opening;
+    if (!op || performance.now() - op.at < OPEN.hold) return;
+    land();
+    op.anims.forEach((a) => a.finish());
+  }
 
   addEventListener("resize", resize);
   resize();
